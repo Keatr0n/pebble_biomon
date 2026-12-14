@@ -1,5 +1,5 @@
 {
-  description = "pebble_biomon - a game-HUD health and bio tracking Pebble watchface";
+  description = "pebble_biomon - a game-HUD health and bio tracking Pebble watchapp";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

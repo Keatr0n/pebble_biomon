@@ -4,8 +4,9 @@
 #include "needs_core.h"
 
 // Keeps Biomon measuring while the app is closed: runs the HRV schedule, moves the energy
-// meter, watches the water and food meters, and opens the app when one of them needs attention. A worker
-// can't vibrate or draw, so anything the wearer should notice is handed to the app.
+// meter, watches the water and food meters, and opens the app when one of them needs
+// attention. A worker can't vibrate or draw, so anything the wearer should notice is
+// handed to the app.
 
 static void prv_notify(uint8_t type) {
   AppWorkerMessage message = { 0 };
@@ -19,7 +20,7 @@ static void prv_tick_handler(struct tm *tick_time, TimeUnits units_changed) {
 
   bool changed = hrv_core_tick(now, &settings);
   HrvStore hrv;
-  hrv_core_load(&hrv);
+  hrv_core_load(&hrv, &settings);
   changed |= energy_core_tick(now, &settings, hrv_core_stress(&hrv, &settings, now));
   if (changed) prv_notify(WORKER_MSG_BODY);
 

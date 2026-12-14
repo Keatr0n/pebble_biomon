@@ -36,9 +36,19 @@ void needs_core_save(const NeedsStore *store);
 // Drains both meters up to now and rolls the daily totals over if a new day has begun.
 void needs_core_advance(NeedsStore *store, const Settings *settings, time_t now);
 
-// The day's estimated requirement: water to drink, and food energy.
+// The day's estimated requirement: water to drink, and food energy. The food figure
+// follows the activity level and goal in the settings.
 int32_t needs_core_water_need_ml(const Settings *settings);
 int32_t needs_core_food_need_dkj(const Settings *settings);
+
+// Whether the body details put the wearer under a BMI of 18.5, where the food meter
+// won't be sized for losing weight.
+bool needs_core_low_bmi(const Settings *settings);
+
+// How much would bring a meter back up to full, but no more than is left of the day's
+// requirement, nor for food more than a third of it: ml of water, or tenths of a kJ of
+// food. 0 if there's nothing to add.
+int32_t needs_core_top_up(const NeedsStore *store, const Settings *settings, Need need);
 
 // Adds (or with a negative amount, takes back) ml of water or tenths of a kJ of food.
 void needs_core_log(NeedsStore *store, const Settings *settings, Need need, int32_t amount);

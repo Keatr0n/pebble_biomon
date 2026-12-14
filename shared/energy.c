@@ -26,11 +26,12 @@ static int prv_clamp(int value, int low, int high) {
   return value < low ? low : (value > high ? high : value);
 }
 
-int energy_night_quality(const Baseline *night_hrv, int32_t night_ln_q12, int rhr, int night_hr) {
-  if (night_hrv->count < ENERGY_MIN_NIGHTS) return ENERGY_USUAL_NIGHT;
+int energy_night_quality(const Baseline *nights, int32_t night_q12, int32_t sd_floor_q12,
+                         int rhr, int night_hr) {
+  if (nights->count < ENERGY_MIN_NIGHTS) return ENERGY_USUAL_NIGHT;
 
   int32_t quality = ENERGY_USUAL_NIGHT +
-                    (QUALITY_PER_SD * stress_z_q8(night_hrv, night_ln_q12)) / 256;
+                    (QUALITY_PER_SD * stress_z_q8(nights, night_q12, sd_floor_q12)) / 256;
   if (rhr > 0 && night_hr > 0) quality -= QUALITY_PER_BPM * (night_hr - rhr);
   return prv_clamp((int)quality, 0, 100);
 }

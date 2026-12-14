@@ -32,9 +32,12 @@ typedef struct {
   int night_quality;   // 0-100 for the night in progress
 } EnergyInput;
 
-// How a night's HRV and heart rate compare with the wearer's usual, 0-100. A night like
+// How a night compares with the wearer's usual, 0-100. nights holds one reading a night
+// (mean ln RMSSD, or the heart-rate-only stand-in for it), and a heart rate above the
+// usual sleeping rhr counts against it too; pass rhr 0 to leave that out. A night like
 // any other scores ENERGY_USUAL_NIGHT; so does every night until the baseline is learned.
-int energy_night_quality(const Baseline *night_hrv, int32_t night_ln_q12, int rhr, int night_hr);
+int energy_night_quality(const Baseline *nights, int32_t night_q12, int32_t sd_floor_q12,
+                         int rhr, int night_hr);
 
 // Change in level per minute: positive while recharging, negative while draining.
 int32_t energy_rate(const EnergyInput *in);

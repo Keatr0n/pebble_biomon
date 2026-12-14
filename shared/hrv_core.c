@@ -13,6 +13,12 @@
 // so they'd wreck that baseline; they go to the energy meter instead, which uses them to
 // judge how restorative the night is.
 //
+// With HRV switched off in the settings the sensor is never opened. A reading is then
+// the mean heart rate the watch logged for itself since the last one, kept as ln(256/bpm):
+// like ln(RMSSD) it rises as the wearer calms down, so the same baselines, scoring and
+// nights work on it unchanged. The two kinds of reading are stored apart, so switching
+// back and forth keeps what each has learned.
+//
 // Persistent storage is the only copy of the baseline. It's re-read before every change
 // so that a reset from the app's settings isn't undone by whoever is measuring.
 #define HRV_BUF_LEN 24             // RR intervals collected per window
@@ -33,16 +39,31 @@
 #define HRV_SUSPECT_RUN 2
 #define HRV_USUAL_MIN_SAMPLES (3 * STRESS_BASELINE_WINDOW)
 #define HRV_WORN_DOWN_Z_Q8 128     // Half a standard deviation, for a whole week's readings
+#define HR_SETTLE_MIN 5            // A pulse is still coming down this long after walking
+#define HR_LOOKBACK_MAX_MIN 30     // The furthest back a heart-rate-only reading looks
+#define HR_CHUNK 8                 // Minute records read from the log at a time
+#define HR_CALM_REF_X16 4096       // 256 bpm, above any real heart rate
 
-void hrv_core_load(HrvStore *store) {
-  if (persist_read_data(PERSIST_KEY_HRV, store, sizeof(*store)) != (int)sizeof(*store)) {
+static void prv_load_key(HrvStore *store, uint32_t key) {
+  if (persist_read_data(key, store, sizeof(*store)) != (int)sizeof(*store)) {
     memset(store, 0, sizeof(*store));
   }
 }
 
+void hrv_core_load(HrvStore *store, const Settings *settings) {
+  prv_load_key(store, settings_use_hrv(settings) ? PERSIST_KEY_HRV : PERSIST_KEY_HR_READINGS);
+}
+
+static int32_t prv_sd_floor(const Settings *settings) {
+  return settings_use_hrv(settings) ? STRESS_SD_FLOOR_HRV : STRESS_SD_FLOOR_HR;
+}
+
 bool hrv_core_fresh(const HrvStore *store, const Settings *settings, time_t now) {
-  // Two missed readings, and time for the third to finish.
-  int32_t limit = 2 * settings->hrv_interval_min * SECONDS_PER_MINUTE + HRV_WINDOW_MAX_SEC;
+  // Two missed readings, and time for the third to finish. A heart-rate-only reading
+  // finishes when the watch next logs a heart rate, which can take a while.
+  int32_t finish = settings_use_hrv(settings) ? HRV_WINDOW_MAX_SEC
+                                              : HR_LOOKBACK_MAX_MIN * SECONDS_PER_MINUTE;
+  int32_t limit = 2 * settings->hrv_interval_min * SECONDS_PER_MINUTE + finish;
   return store->result_at != 0 && (now - store->result_at) <= limit;
 }
 
@@ -61,44 +82,41 @@ int hrv_core_calib_pct(const HrvStore *store, time_t now) {
 int hrv_core_stress(const HrvStore *store, const Settings *settings, time_t now) {
   bool learned = hrv_core_calib_pct(store, now) == 100;
   if (!learned || !hrv_core_fresh(store, settings, now)) return -1;
-  return stress_score(&store->baseline, store->current_ln);
+  return stress_score(&store->baseline, store->current_ln, prv_sd_floor(settings));
 }
 
 bool hrv_core_stress_high(const HrvStore *store, const Settings *settings, time_t now) {
   return store->high_run >= HRV_HIGH_RUN && hrv_core_stress(store, settings, now) >= STRESS_HIGH;
 }
 
-bool hrv_core_worn_down(const HrvStore *store) {
+bool hrv_core_worn_down(const HrvStore *store, const Settings *settings) {
   return store->usual.count >= HRV_USUAL_MIN_SAMPLES &&
-         stress_z_q8(&store->usual, store->baseline.mean >> 8) <= -HRV_WORN_DOWN_Z_Q8;
+         stress_z_q8(&store->usual, store->baseline.mean >> 8, prv_sd_floor(settings)) <=
+             -HRV_WORN_DOWN_Z_Q8;
 }
 
-#if defined(BIOMON_HAS_HRV)
-static uint16_t s_ppi[HRV_BUF_LEN];
-static int s_ppi_count = 0;
-static uint32_t s_breaks = 0;         // Bit i: interval i doesn't follow straight on from i - 1
-static int32_t s_arrived_ms = 0;      // When the last interval came in, from the window's start
-static bool s_dropped = false;        // The last interval was an artifact and wasn't kept
-static bool s_measuring = false;  // True only while the sensor is actually open
-static time_t s_window_start = 0;
-static int s_window_start_steps = 0;
+#if defined(PBL_HEALTH)
 static int s_interval_sec = 0;
 static int s_steps_last_tick = -1;
-static bool s_window_asleep = false;  // Whether the open window began during sleep
 
 static int prv_steps_today(void) {
   return (int)health_service_sum_today(HealthMetricStepCount);
 }
 
-static void prv_save(const HrvStore *store) {
-  persist_write_data(PERSIST_KEY_HRV, store, sizeof(*store));
+static bool prv_asleep(void) {
+  return health_service_peek_current_activities() &
+         (HealthActivitySleep | HealthActivityRestfulSleep);
+}
+
+static void prv_save(const HrvStore *store, uint32_t key) {
+  persist_write_data(key, store, sizeof(*store));
 }
 
 // Takes a waking reading into the baselines and the score. Returns false if it was set
 // aside instead.
-static bool prv_waking_reading(HrvStore *store, int32_t ln, time_t now) {
+static bool prv_waking_reading(HrvStore *store, int32_t ln, time_t now, int32_t sd_floor) {
   bool suspect = store->baseline.count >= STRESS_MIN_SAMPLES &&
-                 stress_z_q8(&store->baseline, ln) > HRV_SUSPECT_Z_Q8;
+                 stress_z_q8(&store->baseline, ln, sd_floor) > HRV_SUSPECT_Z_Q8;
   if (!suspect) {
     store->suspect_run = 0;
   } else if (store->suspect_run < HRV_SUSPECT_RUN) {
@@ -115,7 +133,7 @@ static bool prv_waking_reading(HrvStore *store, int32_t ln, time_t now) {
   stress_baseline_add(&store->usual, ln, STRESS_USUAL_WINDOW);
   store->result_at = now;
 
-  if (stress_score(&store->baseline, store->current_ln) < STRESS_HIGH) {
+  if (stress_score(&store->baseline, store->current_ln, sd_floor) < STRESS_HIGH) {
     store->high_run = 0;
   } else if (!recent) {
     store->high_run = 1;
@@ -125,12 +143,89 @@ static bool prv_waking_reading(HrvStore *store, int32_t ln, time_t now) {
   return true;
 }
 
+// The mean heart rate the watch logged in [from, to), in sixteenths of a bpm, or 0 if
+// there's none to go on. Awake, a minute only counts after HR_SETTLE_MIN minutes without
+// a step, so a pulse still up from a walk isn't taken for stress.
+static int prv_logged_hr_x16(time_t from, time_t to, bool asleep) {
+  static HealthMinuteData s_minutes[HR_CHUNK];
+  time_t at = from - HR_SETTLE_MIN * SECONDS_PER_MINUTE;
+  int still = 0;  // Step-free minutes in a row, up to and including this one
+  uint32_t sum = 0;
+  uint32_t count = 0;
+
+  while (at < to) {
+    time_t start = at;
+    time_t end = to;
+    uint32_t got = health_service_get_minute_history(s_minutes, HR_CHUNK, &start, &end);
+    if (got == 0) break;
+    if (start > at) still = 0;  // Whatever the log is missing could have held steps
+    for (uint32_t i = 0; i < got; i++) {
+      const HealthMinuteData *minute = &s_minutes[i];
+      time_t minute_end = start + (time_t)(i + 1) * SECONDS_PER_MINUTE;
+      still = (minute->is_invalid || minute->steps > 0) ? 0 : still + 1;
+      if (minute_end > from && (asleep || still > HR_SETTLE_MIN) && !minute->is_invalid &&
+          minute->heart_rate_bpm > 0) {
+        sum += minute->heart_rate_bpm;
+        count++;
+      }
+    }
+    // Always forwards, even if the log hands back records from before what was asked for.
+    time_t next = start + (time_t)got * SECONDS_PER_MINUTE;
+    at = next > at ? next : at + SECONDS_PER_MINUTE;
+  }
+  return count ? (int)((sum * 16) / count) : 0;
+}
+
+// Takes a heart-rate-only reading once one is due and the watch has logged a heart rate
+// to make it from. Returns true if the store was rewritten.
+static bool prv_hr_tick(time_t now, bool moving) {
+  HrvStore store;
+  prv_load_key(&store, PERSIST_KEY_HR_READINGS);
+  if (store.attempt_at > now) store.attempt_at = 0;
+  if ((now - store.attempt_at) < s_interval_sec) return false;
+
+  bool asleep = prv_asleep();
+  if (moving && !asleep) return false;
+  // Nothing in the last quarter of an hour: off the wrist, so don't bother with the log.
+  if (health_service_peek_current_value(HealthMetricHeartRateBPM) <= 0) return false;
+
+  time_t from = now - HR_LOOKBACK_MAX_MIN * SECONDS_PER_MINUTE;
+  if (store.attempt_at > from) from = store.attempt_at;
+  int hr_x16 = prv_logged_hr_x16(from, now, asleep);
+  // The watch takes its own reading every ten minutes or so; wait for the next.
+  if (hr_x16 == 0) return false;
+
+  store.attempt_at = now;
+  int hr = (hr_x16 + 8) / 16;
+  int32_t calm = stress_ln_q12(HR_CALM_REF_X16) - stress_ln_q12((uint32_t)hr_x16);
+  if (asleep) {
+    energy_core_night_sample(calm, hr, true);
+  } else if (prv_waking_reading(&store, calm, now, STRESS_SD_FLOOR_HR)) {
+    store.value = (uint16_t)hr;
+    energy_core_wake_sample(hr);
+  }
+  prv_save(&store, PERSIST_KEY_HR_READINGS);
+  return true;
+}
+#endif
+
+#if defined(BIOMON_HAS_HRV)
+static uint16_t s_ppi[HRV_BUF_LEN];
+static int s_ppi_count = 0;
+static uint32_t s_breaks = 0;         // Bit i: interval i doesn't follow straight on from i - 1
+static int32_t s_arrived_ms = 0;      // When the last interval came in, from the window's start
+static bool s_dropped = false;        // The last interval was an artifact and wasn't kept
+static bool s_measuring = false;  // True only while the sensor is actually open
+static time_t s_window_start = 0;
+static int s_window_start_steps = 0;
+static bool s_window_asleep = false;  // Whether the open window began during sleep
+
 static void prv_finish_window(time_t now) {
   health_service_set_hrv_sample_period(0);  // Let the sensor go back to sleep
   s_measuring = false;
 
   HrvStore store;
-  hrv_core_load(&store);
+  prv_load_key(&store, PERSIST_KEY_HRV);
   store.attempt_at = now;
 
   bool moved = (prv_steps_today() - s_window_start_steps) > HRV_WINDOW_MAX_STEPS;
@@ -144,24 +239,31 @@ static void prv_finish_window(time_t now) {
     int32_t ln = stress_ln_q12((uint32_t)rmssd);
 
     if (s_window_asleep) {
-      energy_core_night_sample(ln, hr);
-    } else if (prv_waking_reading(&store, ln, now)) {
-      store.rmssd = (uint16_t)rmssd;
+      energy_core_night_sample(ln, hr, false);
+    } else if (prv_waking_reading(&store, ln, now, STRESS_SD_FLOOR_HRV)) {
+      store.value = (uint16_t)rmssd;
       energy_core_wake_sample(hr);
     }
   }
-  prv_save(&store);
+  prv_save(&store, PERSIST_KEY_HRV);
 }
 #endif
 
 bool hrv_core_tick(time_t now, const Settings *settings) {
-#if defined(BIOMON_HAS_HRV)
+#if defined(PBL_HEALTH)
   int steps = prv_steps_today();
   // The count resets at midnight, which would otherwise read as a huge negative burst.
   bool moving = s_steps_last_tick >= 0 && steps >= s_steps_last_tick &&
                 (steps - s_steps_last_tick) >= MOVING_STEPS_PER_MIN;
   s_steps_last_tick = steps;
+  s_interval_sec = settings->hrv_interval_min * SECONDS_PER_MINUTE;
 
+  if (!settings_use_hrv(settings)) {
+    hrv_core_stop();  // In case HRV was switched off with a window open
+    return prv_hr_tick(now, moving);
+  }
+#endif
+#if defined(BIOMON_HAS_HRV)
   if (s_measuring) {
     if ((now - s_window_start) < HRV_WINDOW_MAX_SEC) return false;
     prv_finish_window(now);
@@ -169,19 +271,17 @@ bool hrv_core_tick(time_t now, const Settings *settings) {
   }
 
   HrvStore store;
-  hrv_core_load(&store);
-  s_interval_sec = settings->hrv_interval_min * SECONDS_PER_MINUTE;
+  prv_load_key(&store, PERSIST_KEY_HRV);
   // A clock change can leave the last attempt in the future; don't wait for it.
   if (store.attempt_at > now) store.attempt_at = 0;
   if ((now - store.attempt_at) < s_interval_sec) return false;
 
-  bool asleep = health_service_peek_current_activities() &
-                (HealthActivitySleep | HealthActivityRestfulSleep);
+  bool asleep = prv_asleep();
   // Mid-walk readings are noise; try again next minute.
   if (moving && !asleep) return false;
 
   store.attempt_at = now;
-  prv_save(&store);
+  prv_save(&store, PERSIST_KEY_HRV);
   // Fails on watches without the HRV algorithm and when heart rate is switched off.
   if (!health_service_set_hrv_sample_period(HRV_BURST_PERIOD_SEC)) return false;
 

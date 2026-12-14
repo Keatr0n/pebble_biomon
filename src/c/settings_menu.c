@@ -1,4 +1,5 @@
 #include "biomon.h"
+#include "needs_core.h"
 
 typedef enum {
   ITEM_THEME,
@@ -6,6 +7,8 @@ typedef enum {
   ITEM_AGE,
   ITEM_WEIGHT,
   ITEM_HEIGHT,
+  ITEM_ACTIVITY,
+  ITEM_GOAL,
   ITEM_TRACK_WATER,
   ITEM_TRACK_FOOD,
   ITEM_NAG,
@@ -14,6 +17,7 @@ typedef enum {
   ITEM_ENERGY_UNIT,
   ITEM_QUIET_START,
   ITEM_QUIET_END,
+  ITEM_USE_HRV,
   ITEM_HRV_INTERVAL,
   ITEM_RESET,
   ITEM_DISCLAIMER
@@ -27,10 +31,10 @@ typedef struct {
 
 static const Section SECTIONS[] = {
   {"LOOK", ITEM_THEME, 1},
-  {"ABOUT YOU", ITEM_SEX, 4},
+  {"ABOUT YOU", ITEM_SEX, 6},
   {"WATER AND FOOD", ITEM_TRACK_WATER, 6},
   {"QUIET HOURS", ITEM_QUIET_START, 2},
-  {"STRESS AND ENERGY", ITEM_HRV_INTERVAL, 2},
+  {"STRESS AND ENERGY", ITEM_USE_HRV, 3},
   {"ABOUT", ITEM_DISCLAIMER, 1}
 };
 
@@ -49,6 +53,10 @@ typedef enum {
 
 static const char *const THEME_NAMES[THEME_COUNT] = {"Subnautica", "Rust", "Cyberpunk 2077"};
 static const char *const SEX_NAMES[] = {"Male", "Female", "Other"};
+static const char *const ACTIVITY_NAMES[ACTIVITY_COUNT] = {
+  "From the watch", "Mostly sitting", "Lightly active", "Active", "Very active"
+};
+static const char *const GOAL_NAMES[GOAL_COUNT] = {"Stay the same", "Lose weight", "Gain weight"};
 static const uint8_t HRV_INTERVALS[] = {5, 10, 15, 30, 60};
 
 static Window *s_window;
@@ -64,6 +72,8 @@ static const char *prv_title(Item item) {
     case ITEM_AGE: return "Age";
     case ITEM_WEIGHT: return "Weight";
     case ITEM_HEIGHT: return "Height";
+    case ITEM_ACTIVITY: return "Activity";
+    case ITEM_GOAL: return "Goal";
     case ITEM_TRACK_WATER: return "Track water";
     case ITEM_TRACK_FOOD: return "Track food";
     case ITEM_NAG: return "Repeat reminders";
@@ -72,7 +82,9 @@ static const char *prv_title(Item item) {
     case ITEM_ENERGY_UNIT: return "Show food in";
     case ITEM_QUIET_START: return "From";
     case ITEM_QUIET_END: return "Until";
-    case ITEM_HRV_INTERVAL: return "Measure HRV";
+    case ITEM_USE_HRV: return "Use HRV";
+    case ITEM_HRV_INTERVAL:
+      return settings_use_hrv(&g_settings) ? "Measure HRV" : "Check heart rate";
     case ITEM_RESET: return "Reset baselines";
     case ITEM_DISCLAIMER: return "A toy";
   }
@@ -141,6 +153,13 @@ static void prv_fmt_value(Item item, char *buf, size_t size) {
     case ITEM_AGE: snprintf(buf, size, "%d", g_settings.age); return;
     case ITEM_WEIGHT: snprintf(buf, size, "%d kg", g_settings.weight_kg); return;
     case ITEM_HEIGHT: snprintf(buf, size, "%d cm", g_settings.height_cm); return;
+    case ITEM_ACTIVITY: text = ACTIVITY_NAMES[g_settings.activity % ACTIVITY_COUNT]; break;
+    case ITEM_GOAL:
+      // The food meter isn't sized for losing weight below a healthy one.
+      text = g_settings.goal == GOAL_LOSE && needs_core_low_bmi(&g_settings)
+                 ? "Lose: off at low BMI"
+                 : GOAL_NAMES[g_settings.goal % GOAL_COUNT];
+      break;
     case ITEM_TRACK_WATER:
     case ITEM_TRACK_FOOD:
     case ITEM_VIBRATE: text = *prv_toggle(item) ? "On" : "Off"; break;
@@ -155,7 +174,16 @@ static void prv_fmt_value(Item item, char *buf, size_t size) {
     case ITEM_ENERGY_UNIT: text = g_settings.energy_kcal ? "Calories" : "Kilojoules"; break;
     case ITEM_QUIET_START: prv_fmt_hour(buf, size, g_settings.quiet_start); return;
     case ITEM_QUIET_END: prv_fmt_hour(buf, size, g_settings.quiet_end); return;
-    case ITEM_HRV_INTERVAL: snprintf(buf, size, "Every %d min", g_settings.hrv_interval_min); return;
+    case ITEM_USE_HRV:
+#if defined(BIOMON_HAS_HRV)
+      text = settings_use_hrv(&g_settings) ? "On" : "Off: heart rate only";
+#else
+      text = "Not on this watch";
+#endif
+      break;
+    case ITEM_HRV_INTERVAL:
+      snprintf(buf, size, "Every %d min", g_settings.hrv_interval_min);
+      return;
     case ITEM_RESET:
       text = s_reset == RESET_ARMED ? "Press again to confirm"
            : s_reset == RESET_DONE ? "Done" : "Relearn stress and energy";
@@ -212,8 +240,11 @@ static void prv_select(MenuLayer *menu, MenuIndex *index, void *context) {
       g_settings.sex = (g_settings.sex + 1) % ARRAY_LENGTH(SEX_NAMES);
       g_settings.profile_set = true;
       break;
+    case ITEM_ACTIVITY: g_settings.activity = (g_settings.activity + 1) % ACTIVITY_COUNT; break;
+    case ITEM_GOAL: g_settings.goal = (g_settings.goal + 1) % GOAL_COUNT; break;
     case ITEM_VOLUME_UNIT: g_settings.volume_floz = !g_settings.volume_floz; break;
     case ITEM_ENERGY_UNIT: g_settings.energy_kcal = !g_settings.energy_kcal; break;
+    case ITEM_USE_HRV: g_settings.hrv_off = settings_use_hrv(&g_settings) ? 1 : 0; break;
     case ITEM_HRV_INTERVAL: prv_next_hrv_interval(); break;
     case ITEM_RESET:
       if (s_reset == RESET_ARMED) hrv_reset_baseline();

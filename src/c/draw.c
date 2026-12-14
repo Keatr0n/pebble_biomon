@@ -93,6 +93,19 @@ int bio_vitality(void) {
   return g_bio.energy;
 }
 
+const char *bio_rest_readout(char *buf, size_t size, bool hrv_unit) {
+  if (!settings_use_hrv(&g_settings)) {
+    fmt_value(buf, size, g_bio.rest_hr);
+    return "RHR";
+  }
+  if (hrv_unit && g_bio.hrv >= 0) {
+    snprintf(buf, size, "%dMS", g_bio.hrv);
+  } else {
+    fmt_value(buf, size, g_bio.hrv);
+  }
+  return "HRV";
+}
+
 void draw_text(GContext *ctx, const char *text, GFont font, GRect box, GTextAlignment align,
                GColor color) {
   graphics_context_set_text_color(ctx, color);

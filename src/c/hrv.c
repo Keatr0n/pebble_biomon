@@ -2,18 +2,22 @@
 #include "energy_core.h"
 #include "hrv_core.h"
 
-// The measuring itself lives in shared/hrv_core.c and shared/energy_core.c, where the background worker can run
-// it too. This side only turns what's been stored into numbers for the screen.
+// The measuring itself lives in shared/hrv_core.c and shared/energy_core.c, where the
+// background worker can run it too. This side only turns what's been stored into numbers
+// for the screen.
 
 void hrv_refresh(void) {
   HrvStore store;
-  hrv_core_load(&store);
+  hrv_core_load(&store, &g_settings);
 
   time_t now = time(NULL);
-  g_bio.hrv = hrv_core_fresh(&store, &g_settings, now) ? store.rmssd : -1;
+  int value = hrv_core_fresh(&store, &g_settings, now) && store.value ? store.value : -1;
+  bool use_hrv = settings_use_hrv(&g_settings);
+  g_bio.hrv = use_hrv ? value : -1;
+  g_bio.rest_hr = use_hrv ? -1 : value;
   g_bio.stress = hrv_core_stress(&store, &g_settings, now);
   g_bio.stress_high = hrv_core_stress_high(&store, &g_settings, now);
-  g_bio.worn_down = hrv_core_worn_down(&store);
+  g_bio.worn_down = hrv_core_worn_down(&store, &g_settings);
 
   EnergyStore energy;
   energy_core_load(&energy);
@@ -24,6 +28,7 @@ void hrv_refresh(void) {
 
 void hrv_reset_baseline(void) {
   persist_delete(PERSIST_KEY_HRV);
+  persist_delete(PERSIST_KEY_HR_READINGS);
   persist_delete(PERSIST_KEY_ENERGY);
   hrv_refresh();
 }

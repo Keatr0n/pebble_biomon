@@ -137,7 +137,7 @@ def banner():
 if __name__ == '__main__':
     out = ROOT / 'store'
     store_icon(144, True).save(out / 'icon_large.png')
-    store_icon(48, False).save(out / 'icon_small.png')
+    store_icon(80, False).save(out / 'icon_small.png')  # The store lists apps at 80x80
     menu_icon().save(ROOT / 'resources/images/menu_icon.png')
     if SHOTS.exists():
         banner().save(out / 'banner.png')

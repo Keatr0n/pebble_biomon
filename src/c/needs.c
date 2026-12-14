@@ -63,6 +63,12 @@ int32_t needs_today(Need need) {
   return need == NEED_WATER ? s_store.water_ml : s_store.food_dkj;
 }
 
+int32_t needs_top_up(Need need) {
+  if (!prv_tracked(need)) return 0;
+  needs_core_advance(&s_store, &g_settings, time(NULL));
+  return needs_core_top_up(&s_store, &g_settings, need);
+}
+
 // A reminder only buzzes and lights the screen. What it's about is already on the HUD:
 // the low meter and the status line.
 void needs_show_pending_alert(void) {

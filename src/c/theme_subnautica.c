@@ -183,12 +183,8 @@ void theme_subnautica_draw(GContext *ctx, GRect bounds) {
   prv_gauge(ctx, GAUGE_FOOD, ICON_APPLE, g_bio.food, SUB_FOOD, SUB_FOOD_TRACK);
   prv_gauge(ctx, GAUGE_WATER, ICON_DROP, g_bio.water, SUB_WATER, SUB_WATER_TRACK);
 
-  if (g_bio.hrv < 0) {
-    snprintf(value, sizeof(value), "--");
-  } else {
-    snprintf(value, sizeof(value), "%dMS", g_bio.hrv);
-  }
-  prv_readout(ctx, 0, "HRV", value);
+  const char *label = bio_rest_readout(value, sizeof(value), true);
+  prv_readout(ctx, 0, label, value);
   fmt_count(value, sizeof(value), g_bio.steps);
   prv_readout(ctx, 1, "STEPS", value);
   fmt_hours(value, sizeof(value), g_bio.sleep_min);

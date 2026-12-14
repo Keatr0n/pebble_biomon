@@ -2,10 +2,6 @@
 
 #define Q12_ONE 4096
 #define LN2_Q12 2839
-// Short daytime RMSSD readings scatter by 0.3-0.5 ln units for most people. Flooring the
-// deviation stops a baseline learned on an unusually steady day (or from only a handful
-// of nights) from flagging everything.
-#define SD_FLOOR_Q12 614  // 0.15
 #define SCORE_AT_BASELINE 35
 #define SCORE_PER_SD 25
 
@@ -86,18 +82,19 @@ void stress_baseline_add(Baseline *baseline, int32_t ln_q12, int window) {
   baseline->var += (sq - baseline->var) / n;
 }
 
-int32_t stress_z_q8(const Baseline *baseline, int32_t ln_q12) {
+int32_t stress_z_q8(const Baseline *baseline, int32_t ln_q12, int32_t sd_floor_q12) {
   uint32_t var_q12 = baseline->var > 0 ? (uint32_t)baseline->var >> 8 : 0;
   if (var_q12 > (1u << 19)) var_q12 = 1u << 19;
   int32_t sd = (int32_t)stress_isqrt(var_q12 << 12);
-  if (sd < SD_FLOOR_Q12) sd = SD_FLOOR_Q12;
+  if (sd < sd_floor_q12) sd = sd_floor_q12;
 
   return ((ln_q12 - (baseline->mean >> 8)) * 256) / sd;
 }
 
-int stress_score(const Baseline *baseline, int32_t ln_q12) {
+int stress_score(const Baseline *baseline, int32_t ln_q12, int32_t sd_floor_q12) {
   // Lower variability than usual is the stress signal, so the z-score is flipped.
-  int32_t score = SCORE_AT_BASELINE - (SCORE_PER_SD * stress_z_q8(baseline, ln_q12)) / 256;
+  int32_t score =
+      SCORE_AT_BASELINE - (SCORE_PER_SD * stress_z_q8(baseline, ln_q12, sd_floor_q12)) / 256;
   if (score < 0) score = 0;
   if (score > 100) score = 100;
   return (int)score;

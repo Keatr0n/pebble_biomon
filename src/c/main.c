@@ -17,6 +17,7 @@ static void prv_apply_demo(void) {
   bool bad = BIOMON_DEMO == 2;
   g_bio.hr = bad ? 104 : 64;
   g_bio.hrv = bad ? 19 : 52;
+  g_bio.rest_hr = bad ? 92 : 58;
   g_bio.stress = bad ? 84 : 18;
   g_bio.stress_high = bad;
   g_bio.worn_down = false;
@@ -73,7 +74,7 @@ static void prv_tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   if (!worker_running) {
     hrv_core_tick(now, &g_settings);
     HrvStore hrv;
-    hrv_core_load(&hrv);
+    hrv_core_load(&hrv, &g_settings);
     energy_core_tick(now, &g_settings, hrv_core_stress(&hrv, &g_settings, now));
   }
   hrv_refresh();

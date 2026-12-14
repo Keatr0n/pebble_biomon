@@ -176,8 +176,8 @@ void theme_rust_draw(GContext *ctx, GRect bounds) {
   char value[8];
   fmt_value(value, sizeof(value), g_bio.hr);
   prv_belt_slot(ctx, 0, "BPM", value);
-  fmt_value(value, sizeof(value), g_bio.hrv);
-  prv_belt_slot(ctx, 1, "HRV", value);
+  const char *label = bio_rest_readout(value, sizeof(value), false);
+  prv_belt_slot(ctx, 1, label, value);
   fmt_count(value, sizeof(value), g_bio.steps);
   prv_belt_slot(ctx, 2, "STEP", value);
   fmt_hours(value, sizeof(value), g_bio.sleep_min);

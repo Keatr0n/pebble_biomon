@@ -164,8 +164,8 @@ void theme_cyberpunk_draw(GContext *ctx, GRect bounds) {
 
   prv_status(ctx);
 
-  fmt_value(value, sizeof(value), g_bio.hrv);
-  prv_footer_cell(ctx, 0, "HRV", value);
+  const char *label = bio_rest_readout(value, sizeof(value), false);
+  prv_footer_cell(ctx, 0, label, value);
   fmt_count(value, sizeof(value), g_bio.steps);
   prv_footer_cell(ctx, 1, "STEPS", value);
   fmt_hours(value, sizeof(value), g_bio.sleep_min);

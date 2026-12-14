@@ -61,8 +61,12 @@ static int prv_rest_hr(void) {
 // still happening rather than being settled up in the morning.
 static int prv_night_quality(void) {
   if (s_store.night_samples == 0) return ENERGY_USUAL_NIGHT;
-  return energy_night_quality(&s_store.night_hrv,
-                              s_store.night_ln_sum / s_store.night_samples, prv_rhr(),
+  int32_t mean = s_store.night_ln_sum / s_store.night_samples;
+  // A heart-rate-only reading already is the heart rate, so it isn't counted twice.
+  if (s_store.night_hr_only) {
+    return energy_night_quality(&s_store.night_hrv, mean, STRESS_SD_FLOOR_HR, 0, 0);
+  }
+  return energy_night_quality(&s_store.night_hrv, mean, STRESS_SD_FLOOR_HRV, prv_rhr(),
                               s_store.night_hr_sum / s_store.night_samples);
 }
 
@@ -81,6 +85,18 @@ static void prv_close_night(void) {
   s_store.night_hr_sum = 0;
   s_store.night_samples = 0;
   s_store.night_min = 0;
+}
+
+// Switching between HRV and heart-rate-only readings starts the nights over. The sleeping
+// heart rate is kept: it's measured the same way either way.
+static bool prv_match_night_source(bool hr_only) {
+  if (s_store.night_hr_only == hr_only) return false;
+  s_store.night_hr_only = hr_only;
+  s_store.night_hrv = (Baseline) { 0 };
+  s_store.night_ln_sum = 0;
+  s_store.night_hr_sum = 0;
+  s_store.night_samples = 0;
+  return true;
 }
 
 #if defined(PBL_HEALTH)
@@ -187,9 +203,13 @@ bool energy_core_tick(time_t now, const Settings *settings, int stress) {
 
   // A clock change can leave the last update in the future.
   if (s_store.updated_at > now) s_store.updated_at = now;
+  bool switched = prv_match_night_source(!settings_use_hrv(settings));
   int minutes = (int)((now - s_store.updated_at) / SECONDS_PER_MINUTE);
-  if (minutes == 0) return false;
-  bool dirty = prv_settle_sleep_debt(now);
+  if (minutes == 0) {
+    if (switched) prv_save();
+    return switched;
+  }
+  bool dirty = prv_settle_sleep_debt(now) || switched;
 
   bool asleep = health_service_peek_current_activities() &
                 (HealthActivitySleep | HealthActivityRestfulSleep);
@@ -227,10 +247,11 @@ bool energy_core_tick(time_t now, const Settings *settings, int stress) {
 #endif
 }
 
-void energy_core_night_sample(int32_t ln_q12, int hr) {
+void energy_core_night_sample(int32_t value_q12, int hr, bool hr_only) {
   prv_ensure_loaded();
+  prv_match_night_source(hr_only);
   if (s_store.night_samples >= NIGHT_MAX_SAMPLES) return;
-  s_store.night_ln_sum += ln_q12;
+  s_store.night_ln_sum += value_q12;
   s_store.night_hr_sum += (uint16_t)hr;
   s_store.night_samples++;
   prv_save();

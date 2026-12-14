@@ -27,6 +27,7 @@
 #define PERSIST_KEY_NAG 7
 #define PERSIST_KEY_ENERGY 8
 #define PERSIST_KEY_LAST_LOG 9
+#define PERSIST_KEY_HR_READINGS 10  // The heart-rate-only stand-in for PERSIST_KEY_HRV
 
 #define NEED_PROMPT_PCT 50    // Below this a meter asks to be topped up
 #define NEED_CRITICAL_PCT 25  // Below this it's drawn as an emergency
@@ -54,6 +55,24 @@ typedef enum {
   SEX_OTHER
 } Sex;
 
+// How active the wearer is, for sizing the food meter. The watch's own count only sees
+// steps, so cycling, the gym or a physical job can be set by hand instead.
+typedef enum {
+  ACTIVITY_WATCH = 0,  // Whatever the watch counts
+  ACTIVITY_SITTING,
+  ACTIVITY_LIGHT,
+  ACTIVITY_ACTIVE,
+  ACTIVITY_VERY,
+  ACTIVITY_COUNT
+} Activity;
+
+typedef enum {
+  GOAL_MAINTAIN = 0,
+  GOAL_LOSE,
+  GOAL_GAIN,
+  GOAL_COUNT
+} Goal;
+
 typedef struct {
   uint8_t theme;
   bool track_water;
@@ -70,7 +89,23 @@ typedef struct {
   bool volume_floz;          // Show fl oz rather than ml
   bool energy_kcal;          // Show kcal rather than kJ
   bool profile_set;          // The body details came from the wearer, not the defaults
+  // 1: no HRV readings; stress and sleep quality come from the heart rate the watch logs
+  // anyway. A byte rather than a bool, and 0 for HRV, because it sits where saves made
+  // before it existed have padding.
+  uint8_t hrv_off;
+  // Added later: a save from before these is shorter, and they keep their defaults.
+  uint8_t activity;          // Activity
+  uint8_t goal;              // Goal
 } Settings;
+
+// Whether HRV readings are being taken.
+static inline bool settings_use_hrv(const Settings *settings) {
+#if defined(BIOMON_HAS_HRV)
+  return settings->hrv_off != 1;
+#else
+  return false;
+#endif
+}
 
 // Fills in defaults, then overlays whatever has been saved.
 void settings_core_load(Settings *settings);

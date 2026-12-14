@@ -23,11 +23,12 @@ typedef struct {
   char date[12];
   int hr;
   int hrv;          // RMSSD in ms
+  int rest_hr;      // Heart rate awake and still, shown in place of HRV when it's off
   int stress;       // 0-100
   bool stress_high; // High for long enough to be worth an alert
   bool worn_down;
   int energy;       // 0-100, drawn as the HUD's health bar
-  int calib_pct;    // How far the HRV baseline is from being usable
+  int calib_pct;    // How far the stress baseline is from being usable
   bool calibrating;
   int water;        // 0-100
   int food;
@@ -82,6 +83,9 @@ bool needs_last_entry(LogEntry *entry);
 void needs_undo(void);
 // The day's running total: ml of water, or tenths of a kJ of food.
 int32_t needs_today(Need need);
+// How much would top a meter back up, within what's left of the day's requirement: ml of
+// water, or tenths of a kJ of food. 0 if there's nothing to suggest.
+int32_t needs_top_up(Need need);
 
 // log_menu.c
 // Opens the log menu at a need's branch, or at the top of the tree for NEED_NONE.
@@ -98,6 +102,9 @@ extern Icon ICON_CROSS;
 
 Status bio_status(void);
 int bio_vitality(void);
+// The readout beside the heart rate: HRV, or the resting rate when HRV is switched off.
+// Writes the value into buf and returns its label.
+const char *bio_rest_readout(char *buf, size_t size, bool hrv_unit);
 void draw_text(GContext *ctx, const char *text, GFont font, GRect box, GTextAlignment align,
                GColor color);
 void draw_bar(GContext *ctx, GRect rect, int pct, GColor fill, GColor track);

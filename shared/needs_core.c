@@ -24,6 +24,18 @@ static const int MIFFLIN_CONSTANT[] = { 5, -161, -78 };
 #define WATER_NEED_MAX_ML 3500
 #define SEDENTARY_FACTOR_X10 12  // Resting energy plus digestion and pottering about
 #define ACTIVITY_FACTOR_X10 14   // Lightly active, for when the watch has no history to go on
+// Resting energy multipliers for an activity level set by hand, indexed by Activity: the
+// usual mostly sitting, exercise 1-3 days a week, 3-5 days, and most days or a physical
+// job. The first entry is unused; that level comes from the watch.
+static const int ACTIVITY_FACTOR_X1000[] = { 0, 1200, 1375, 1550, 1725 };
+// Losing weight takes a fifth off, but never more than 500 kcal a day, never below the
+// resting figure, and not at all for someone already under a BMI of 18.5. Gaining adds
+// a tenth.
+#define LOSE_PCT 20
+#define LOSE_MAX_KCAL 500
+#define GAIN_PCT 10
+#define LOW_BMI_X10 185
+#define FOOD_SITTING_DIVISOR 3   // The most a suggestion asks for at once: a third of a day
 
 // One stretch of a drain curve: how long the meter takes to fall from the previous
 // stretch's floor (or from full) to this one's, in eighths of a waking day.
@@ -80,20 +92,58 @@ static int32_t prv_usual_active_kcal(void) {
 #endif
 }
 
+bool needs_core_low_bmi(const Settings *settings) {
+  // weight / height^2 < 18.5, with height in cm.
+  int32_t height = settings->height_cm;
+  return (int32_t)settings->weight_kg * 100000 < LOW_BMI_X10 * height * height;
+}
+
+// kcal a day to stay at the same weight.
+static int32_t prv_maintenance_kcal(const Settings *settings, int32_t bmr_x4) {
+  if (settings->activity != ACTIVITY_WATCH) {
+    return (bmr_x4 * ACTIVITY_FACTOR_X1000[settings->activity]) / 4000;
+  }
+  int32_t active = prv_usual_active_kcal();
+  if (active <= 0) return (bmr_x4 * ACTIVITY_FACTOR_X10) / 40;
+  // Never more than doubles the resting figure, whatever the watch has counted.
+  if (active > bmr_x4 / 4) active = bmr_x4 / 4;
+  return (bmr_x4 * SEDENTARY_FACTOR_X10) / 40 + active;
+}
+
 int32_t needs_core_food_need_dkj(const Settings *settings) {
   // Mifflin-St Jeor: 10w + 6.25h - 5a + c, kept as four times itself to stay in integers.
   int32_t bmr_x4 = 40 * settings->weight_kg + 25 * settings->height_cm - 20 * settings->age +
                    4 * MIFFLIN_CONSTANT[settings->sex];
-  int32_t active = prv_usual_active_kcal();
-  int32_t kcal;
-  if (active > 0) {
-    // Never more than doubles the resting figure, whatever the watch has counted.
-    if (active > bmr_x4 / 4) active = bmr_x4 / 4;
-    kcal = (bmr_x4 * SEDENTARY_FACTOR_X10) / 40 + active;
-  } else {
-    kcal = (bmr_x4 * ACTIVITY_FACTOR_X10) / 40;
+  int32_t kcal = prv_maintenance_kcal(settings, bmr_x4);
+
+  if (settings->goal == GOAL_LOSE && !needs_core_low_bmi(settings)) {
+    int32_t cut = (kcal * LOSE_PCT) / 100;
+    if (cut > LOSE_MAX_KCAL) cut = LOSE_MAX_KCAL;
+    kcal -= cut;
+    if (kcal < bmr_x4 / 4) kcal = bmr_x4 / 4;
+  } else if (settings->goal == GOAL_GAIN) {
+    kcal += (kcal * GAIN_PCT) / 100;
   }
   return (kcal * 4184) / 100;
+}
+
+int32_t needs_core_top_up(const NeedsStore *store, const Settings *settings, Need need) {
+  bool water = need == NEED_WATER;
+  int32_t level = water ? store->water_level : store->food_level;
+  if (level >= LEVEL_FULL) return 0;
+
+  int32_t day_need = water ? needs_core_water_need_ml(settings)
+                           : needs_core_food_need_dkj(settings);
+  int bar_fraction = water ? WATER_BAR_DAY_FRACTION : FOOD_BAR_DAY_FRACTION;
+  int32_t amount = (int32_t)(((int64_t)(LEVEL_FULL - level) * day_need) /
+                             ((int64_t)bar_fraction * LEVEL_FULL));
+  int32_t left = day_need - (water ? store->water_ml : store->food_dkj);
+  if (amount > left) amount = left;
+  // An empty food meter shouldn't call for the whole bar in one go. Water needs no such
+  // cap: its whole bar is only a quarter of a day.
+  int32_t sitting = day_need / FOOD_SITTING_DIVISOR;
+  if (!water && amount > sitting) amount = sitting;
+  return amount > 0 ? amount : 0;
 }
 
 static bool prv_quiet_enabled(const Settings *settings) {
@@ -203,7 +253,8 @@ static int32_t prv_clamp(int32_t value, int32_t high) {
 
 void needs_core_log(NeedsStore *store, const Settings *settings, Need need, int32_t amount) {
   bool water = need == NEED_WATER;
-  int32_t day_need = water ? needs_core_water_need_ml(settings) : needs_core_food_need_dkj(settings);
+  int32_t day_need = water ? needs_core_water_need_ml(settings)
+                           : needs_core_food_need_dkj(settings);
   int bar_fraction = water ? WATER_BAR_DAY_FRACTION : FOOD_BAR_DAY_FRACTION;
   int32_t fill = (int32_t)(((int64_t)amount * bar_fraction * LEVEL_FULL) / day_need);
 

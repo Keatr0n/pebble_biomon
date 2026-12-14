@@ -12,6 +12,7 @@
 #define DEFAULT_SERVING 1  // CUP
 #define ROW_H 50
 #define ROW_H_TITLE_ONLY 38
+#define TAG_INSET PBL_IF_ROUND_ELSE(22, 5)  // From the right edge, clear of a round bezel
 
 typedef enum {
   PAGE_ROOT,
@@ -51,6 +52,7 @@ typedef struct Level {
   MenuLayer *menu;
   Page page;
   const Drink *drink;    // On the serving page, what's being poured
+  int suggested;         // The row that would top the meter up, or -1
 } Level;
 
 typedef struct {
@@ -60,11 +62,12 @@ typedef struct {
 } MenuColors;
 
 static const Portion PORTIONS[] = {
+  // Examples stay short: with the amount in kcal, about 14 letters fit on a Time 2.
   {"NIBBLE", "BISCUIT, FRUIT", 400, 100},
-  {"SNACK", "MUESLI BAR, TOAST", 800, 200},
-  {"LIGHT MEAL", "SANDWICH, SOUP", 1500, 350},
-  {"MEAL", "DINNER PLATE", 2500, 600},
-  {"BIG MEAL", "BURGER, CHIPS", 3500, 850},
+  {"SNACK", "TOAST, YOGHURT", 800, 200},
+  {"LIGHT MEAL", "CEREAL, WRAP", 1500, 350},
+  {"MEAL", "PASTA, CURRY", 2500, 600},
+  {"BIG MEAL", "BURGER + CHIPS", 3500, 850},
   {"FEAST", "THREE COURSES", 5000, 1200}
 };
 
@@ -80,7 +83,7 @@ static const Drink DRINKS[] = {
 
 static const Serving SERVINGS[] = {
   {"SMALL CUP", 150},
-  {"CUP", 250},
+  {"CUP OR GLASS", 250},
   {"MUG OR CAN", 375},
   {"BOTTLE", 600},
   {"LARGE BOTTLE", 1000}
@@ -158,6 +161,36 @@ static LogEntry prv_serving_entry(const Drink *drink, const Serving *serving) {
     .water_ml = serving->ml,
     .food_dkj = g_settings.track_food ? (drink->kj_per_100ml * serving->ml) / 10 : 0
   };
+}
+
+// The size nearest to what would top the meter back up, or -1 for none. The sizes go up
+// by about half again or double each step, so nearest is judged by ratio: past the
+// geometric mean of two neighbours, the larger is closer.
+static int prv_suggested_row(Page page) {
+  bool food = page == PAGE_FOOD;
+  int count = food ? (int)ARRAY_LENGTH(PORTIONS) : (int)ARRAY_LENGTH(SERVINGS);
+  int32_t target = needs_top_up(food ? NEED_FOOD : NEED_WATER);
+  int64_t previous = food ? prv_portion_entry(&PORTIONS[0]).food_dkj : SERVINGS[0].ml;
+  // Less than half the smallest size to go isn't worth suggesting anything for.
+  if (target * 2 < previous) return -1;
+
+  int row = 0;
+  for (int i = 1; i < count; i++) {
+    int64_t amount = food ? prv_portion_entry(&PORTIONS[i]).food_dkj : SERVINGS[i].ml;
+    if ((int64_t)target * target >= previous * amount) row = i;
+    previous = amount;
+  }
+  return row;
+}
+
+static void prv_draw_tag(GContext *ctx, const Layer *cell, const char *text) {
+  MenuColors colors = COLORS[g_settings.theme];
+  GRect box = grect_inset(layer_get_bounds(cell), GEdgeInsets(0, TAG_INSET));
+  box.size.h = 20;
+  // Level with the title, whether or not the row shows its second line.
+  box.origin.y = PBL_IF_ROUND_ELSE(layer_get_bounds(cell).size.h / 2 - 22, 4);
+  draw_text(ctx, text, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), box,
+            GTextAlignmentRight, menu_cell_layer_is_highlighted(cell) ? colors.bg : colors.text);
 }
 
 // The top level only offers what's being tracked, and an undo only when there's
@@ -275,6 +308,7 @@ static void prv_draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, voi
     }
   }
   menu_cell_basic_draw(ctx, cell, title, subtitle[0] ? subtitle : NULL, NULL);
+  if (index->row == level->suggested) prv_draw_tag(ctx, cell, "TOPS UP");
 }
 
 static void prv_select(MenuLayer *menu, MenuIndex *index, void *context) {
@@ -323,8 +357,12 @@ static void prv_window_load(Window *window) {
   menu_layer_set_click_config_onto_window(level->menu, window);
   layer_add_child(root, menu_layer_get_layer(level->menu));
 
-  // Start on the everyday amount, with the smaller and larger ones either side.
-  int row = level->page == PAGE_FOOD ? DEFAULT_PORTION
+  // Start on the size that tops the meter up, or failing that the everyday amount, with
+  // the smaller and larger ones either side.
+  bool sized = level->page == PAGE_FOOD || level->page == PAGE_SERVING;
+  level->suggested = sized ? prv_suggested_row(level->page) : -1;
+  int row = level->suggested >= 0 ? level->suggested
+          : level->page == PAGE_FOOD ? DEFAULT_PORTION
           : level->page == PAGE_SERVING ? DEFAULT_SERVING : 0;
   menu_layer_set_selected_index(level->menu, (MenuIndex) { 0, row }, MenuRowAlignCenter, false);
 }
@@ -339,7 +377,9 @@ static void prv_window_unload(Window *window) {
 static void prv_push(Page page, Level *parent, const Drink *drink) {
   Level *level = malloc(sizeof(Level));
   if (!level) return;
-  *level = (Level) { .parent = parent, .window = window_create(), .page = page, .drink = drink };
+  *level = (Level) {
+    .parent = parent, .window = window_create(), .page = page, .drink = drink, .suggested = -1
+  };
 
   window_set_user_data(level->window, level);
   window_set_background_color(level->window, COLORS[g_settings.theme].bg);
